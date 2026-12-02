@@ -264,8 +264,9 @@ credentials were disposable and removed afterwards.
 
 Provider tests separately use HTTP fixtures for an API that predates levels,
 stale saved plans after a level change, and state written before the
-attributes existed. No request was sent to `api.opper.ai` or Evroc, and the
-attributes are unreleased.
+attributes existed. No request was sent to `api.opper.ai` or Evroc. The
+attributes were released in v0.4.0, after Opper PR #6728 was deployed in both
+regions on 2026-12-02; no live acceptance run has followed.
 
 ## Project-access lifecycle: 2026-11-12
 

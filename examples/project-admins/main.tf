@@ -1,5 +1,6 @@
-# role_levels and user_levels are unreleased. They need an Opper API with
-# project access levels (https://github.com/opper-ai/opper/pull/6728).
+# role_levels and user_levels need provider v0.4.0 or later and an Opper API
+# with project access levels (https://github.com/opper-ai/opper/pull/6728),
+# which the hosted Opper API has had since 2026-12-02.
 terraform {
   required_version = ">= 1.11"
   required_providers {
