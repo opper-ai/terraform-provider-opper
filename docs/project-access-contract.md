@@ -12,6 +12,20 @@ Use a single policy per project. `organization` permits members with the existin
 | `GET /management/v1/projects/{uuid}/access` | Return `organization_uuid`, `project_uuid`, `mode`, sorted `role_keys`, sorted `user_uuids`, `revision`, and an opaque `change_token`. Missing, deleted and foreign projects return the same `404`. |
 | `PUT /management/v1/projects/{uuid}/access` | Replace the complete policy using `expected_change_token`. Return the resulting snapshot. A stale token returns `409` and leaves the policy intact. An identical policy with a valid token is a no-op. |
 
+### Levels
+
+Each grant has a level, `member` or `admin`; a project admin also manages that project's access, API keys and rules. [Opper PR #6728](https://github.com/opper-ai/opper/pull/6728) adds levels to the three operations, opt-in so that existing callers see no change:
+
+| Operation | Contract |
+| --- | --- |
+| `GET .../access?include=levels` | Adds `role_levels` (by role key) and `user_levels` (by member UUID) to the snapshot, one entry for every recipient. Without the query the snapshot is unchanged. `include=levels` is the only query accepted. |
+| `PUT .../access` | Optional `role_levels` and `user_levels`, each on its own. One that is sent must name every entry of its list and nothing else, or the request is a `400`. One that is omitted keeps the saved level of each recipient that stays and makes each new recipient a member. `?include=levels` returns the levels in the response. |
+| `POST /management/v1/projects/with-access` | `access` takes the same two optional objects. Without one, every recipient of that list starts as a member. |
+
+The change token already covers levels, so a level changed elsewhere invalidates an observed snapshot whether or not the caller asked for levels. Provider releases up to v0.3.1 refuse a snapshot field they do not know, which is why the response carries levels only on request.
+
+The provider asks for levels only when `role_levels` or `user_levels` is configured. It then requires both objects in every response and checks that each names exactly its list. A `400` to the levels read means the API predates levels; the provider reports that and never reads it as "no levels".
+
 The API uses dedicated `project_access:read` and `project_access:write` scopes and requires a genuine organization management key, including calls through Management MCP. Terraform uses read scope for planning, refresh and import, and write scope for policy changes. The dashboard keeps its live built-in Owner/Admin check and uses the same policy store. Policy tools are excluded from the delegated user catalog. Existing project write scopes carry no policy authority.
 
 Build the token from organization and project identity, access revision, mode and canonical recipient IDs. Membership deletion cascades direct grants and can change the snapshot without incrementing the access revision. Use a versioned format that all serving instances can verify. Use the existing organization policy lock and re-read the target and recipients inside the transaction after acquiring it. Verify current credential authority, validate recipients, replace grants and record the audit event atomically. Prefer role grants for team access. A direct grant targets the account's active membership at apply time. Rejoining never recreates a removed grant.
@@ -28,11 +42,13 @@ Destroy removes Terraform ownership and retains the remote policy. To reopen a p
 
 `opper_project.initial_access` creates the project with its complete initial policy through one `POST /management/v1/projects/with-access`. This dedicated endpoint is deployed in both regions; unsupported servers refuse it rather than silently ignoring an unknown field on the legacy project-creation route. There is no fallback, policy GET/PUT or creation retry.
 
-The optional `initial_access` object has required `mode` and optional `role_keys` / `user_uuids`, each defaulting to an empty set. Role and user values may become known during apply. The provider retains the requested snapshot as creation history: metadata refresh and updates ignore subsequent policy drift. Changing or adding a snapshot on an existing/imported project is refused without replacement. Removing it only forgets the snapshot and preserves the policy.
+The optional `initial_access` object has required `mode` and optional `role_keys` / `user_uuids`, each defaulting to an empty set, and optional `role_levels` / `user_levels`, which are sent only when configured. Role and user values may become known during apply. The provider retains the requested snapshot as creation history: metadata refresh and updates ignore subsequent policy drift. Changing or adding a snapshot on an existing/imported project is refused without replacement. Removing it only forgets the snapshot and preserves the policy.
 
 To manage the current policy afterward, explicitly import the project into `opper_project_access` and review a separate plan after its UUID exists. Creating a project without `initial_access` and restricting it later leaves an organization-wide visibility window.
 
 ## Verification and remaining scope
+
+Levels (`role_levels`, `user_levels`) have local client and real-Terraform lifecycle tests against loopback API fixtures, and one [local run against the backend handlers](live-acceptance.md#project-access-levels-local-verification-2026-12-02). They have had no live acceptance run, and they need [Opper PR #6728](https://github.com/opper-ai/opper/pull/6728) deployed in both regions.
 
 Local real-Terraform lifecycle tests and the actual Management API/authentication/PostgreSQL workflow passed. See the [local verification record](live-acceptance.md#project-access-local-verification-2026-11-11).
 

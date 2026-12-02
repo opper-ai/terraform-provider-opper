@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/mapvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -35,6 +39,8 @@ type projectAccessModel struct {
 	Mode                types.String `tfsdk:"mode"`
 	RoleKeys            types.Set    `tfsdk:"role_keys"`
 	UserUUIDs           types.Set    `tfsdk:"user_uuids"`
+	RoleLevels          types.Map    `tfsdk:"role_levels"`
+	UserLevels          types.Map    `tfsdk:"user_levels"`
 	Revision            types.Int64  `tfsdk:"revision"`
 	ChangeToken         types.String `tfsdk:"change_token"`
 	ReviewedPolicyToken types.String `tfsdk:"reviewed_policy_token"`
@@ -64,11 +70,51 @@ func (r *ProjectAccessResource) Schema(_ context.Context, _ resource.SchemaReque
 			"user_uuids": schema.SetAttribute{Required: true, ElementType: types.StringType,
 				Validators:          []validator.Set{setvalidator.SizeAtMost(500), setvalidator.ValueStringsAre(append(projectIDValidators(), stringvalidator.NoneOf("00000000-0000-0000-0000-000000000000"))...)},
 				MarkdownDescription: "Explicit existing-member grants. Use an empty set for none. A grant does not add action permissions."},
+			"role_levels":           projectAccessLevelsAttribute("role_keys", "role", mapvalidator.KeysAre(stringvalidator.RegexMatches(regexp.MustCompile(`^(admin|developer|viewer|custom_[0-9a-f]{32})$`), "must identify a supported built-in or organization custom role"))),
+			"user_levels":           projectAccessLevelsAttribute("user_uuids", "member", mapvalidator.KeysAre(append(projectIDValidators(), stringvalidator.NoneOf("00000000-0000-0000-0000-000000000000"))...)),
 			"revision":              schema.Int64Attribute{Computed: true, MarkdownDescription: "Current policy revision. Membership cascades can alter grants without increasing this value."},
 			"change_token":          schema.StringAttribute{Computed: true, MarkdownDescription: "Current full-policy observation token, including recipient identities. Not an access credential."},
 			"reviewed_policy_token": schema.StringAttribute{Computed: true, MarkdownDescription: "Original policy validator pinned by the adoption plan or import. Saved update plans pin their current baseline separately. Not an access credential."},
 		},
 	}
+}
+
+// projectAccessLevelsAttribute is the optional level of each grant of one
+// list. Unset, the provider neither reads nor sends levels.
+func projectAccessLevelsAttribute(list, recipient string, keys validator.Map) schema.MapAttribute {
+	return schema.MapAttribute{Optional: true, ElementType: types.StringType,
+		Validators:          []validator.Map{mapvalidator.SizeAtMost(500), keys, mapvalidator.ValueStringsAre(stringvalidator.OneOf("member", "admin"))},
+		MarkdownDescription: "Level of each " + recipient + " grant: `member` opens the project, `admin` also manages its access, API keys and rules. When set, give a level for every entry of `" + list + "` and for nothing else. When omitted, levels are not managed: the provider neither reads nor sends them, a " + recipient + " that stays keeps the level it has and a new one is a member."}
+}
+
+// projectAccessLevelsCover checks a level map against its recipient set. It
+// reports nothing while either holds a value that is not known yet.
+func projectAccessLevelsCover(ctx context.Context, recipients types.Set, levels types.Map) (covered, decidable bool) {
+	if levels.IsNull() {
+		return true, true
+	}
+	if levels.IsUnknown() || recipients.IsUnknown() || recipients.IsNull() {
+		return false, false
+	}
+	for _, element := range recipients.Elements() {
+		if element.IsUnknown() || element.IsNull() {
+			return false, false
+		}
+	}
+	var names []string
+	if recipients.ElementsAs(ctx, &names, false).HasError() {
+		return false, false
+	}
+	named := levels.Elements()
+	if len(named) != len(names) {
+		return false, true
+	}
+	for _, name := range names {
+		if _, ok := named[name]; !ok {
+			return false, true
+		}
+	}
+	return true, true
 }
 
 func (r *ProjectAccessResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -91,6 +137,39 @@ func (r *ProjectAccessResource) ValidateConfig(ctx context.Context, req resource
 	if m.Mode.ValueString() == "organization" && ((!m.RoleKeys.IsUnknown() && len(m.RoleKeys.Elements()) > 0) || (!m.UserUUIDs.IsUnknown() && len(m.UserUUIDs.Elements()) > 0)) {
 		resp.Diagnostics.AddError("Organization policy requires empty grants", "Set both role_keys and user_uuids to empty sets when mode is organization. This explicitly broadens project access.")
 	}
+	m.validateLevels(ctx, &resp.Diagnostics)
+}
+
+func (m projectAccessModel) validateLevels(ctx context.Context, diagnostics *diag.Diagnostics) {
+	if covered, decidable := projectAccessLevelsCover(ctx, m.RoleKeys, m.RoleLevels); decidable && !covered {
+		diagnostics.AddAttributeError(path.Root("role_levels"), "Role levels must match role_keys", "Give member or admin for every entry of role_keys and for nothing else, or omit role_levels to leave levels unmanaged.")
+	}
+	if covered, decidable := projectAccessLevelsCover(ctx, m.UserUUIDs, m.UserLevels); decidable && !covered {
+		diagnostics.AddAttributeError(path.Root("user_levels"), "Member levels must match user_uuids", "Give member or admin for every entry of user_uuids and for nothing else, or omit user_levels to leave levels unmanaged.")
+	}
+}
+
+// managesLevels reports whether either level map is configured. Only then
+// does the provider ask Opper for levels, so a configuration without them
+// sends the requests it always did.
+func (m projectAccessModel) managesLevels() bool {
+	return !m.RoleLevels.IsNull() || !m.UserLevels.IsNull()
+}
+
+// get reads the policy, with levels when this resource manages them.
+func (r *ProjectAccessResource) get(ctx context.Context, m projectAccessModel) (client.ProjectAccessPolicy, error) {
+	if m.managesLevels() {
+		return r.client.GetProjectAccessLevels(ctx, m.ProjectUUID.ValueString())
+	}
+	return r.client.GetProjectAccess(ctx, m.ProjectUUID.ValueString())
+}
+
+func projectAccessLevelsValue(levels map[string]string) types.Map {
+	values := make(map[string]attr.Value, len(levels))
+	for name, level := range levels {
+		values[name] = types.StringValue(level)
+	}
+	return types.MapValueMust(types.StringType, values)
 }
 
 func (m *projectAccessModel) observe(ctx context.Context, v client.ProjectAccessPolicy) diag.Diagnostics {
@@ -103,7 +182,31 @@ func (m *projectAccessModel) observe(ctx context.Context, v client.ProjectAccess
 	var d, more diag.Diagnostics
 	m.RoleKeys, d = types.SetValueFrom(ctx, types.StringType, v.RoleKeys)
 	m.UserUUIDs, more = types.SetValueFrom(ctx, types.StringType, v.UserUUIDs)
+	// A level map that is not configured stays null: its levels are not
+	// managed, so a change to them is not drift.
+	if !m.RoleLevels.IsNull() && v.RoleLevels != nil {
+		m.RoleLevels = projectAccessLevelsValue(v.RoleLevels)
+	}
+	if !m.UserLevels.IsNull() && v.UserLevels != nil {
+		m.UserLevels = projectAccessLevelsValue(v.UserLevels)
+	}
 	return append(d, more...)
+}
+
+// projectAccessLevelsInput reads one configured level map for a request. Null
+// is nil, which the client does not send.
+func projectAccessLevelsInput(ctx context.Context, levels types.Map) (map[string]string, error) {
+	if levels.IsNull() {
+		return nil, nil
+	}
+	if levels.IsUnknown() {
+		return nil, errors.New("role_levels and user_levels must be fully known before applying the policy")
+	}
+	out := map[string]string{}
+	if levels.ElementsAs(ctx, &out, false).HasError() {
+		return nil, errors.New("project access levels must contain known string values")
+	}
+	return out, nil
 }
 
 func (m projectAccessModel) input(ctx context.Context, token string) (client.ProjectAccessInput, error) {
@@ -116,7 +219,15 @@ func (m projectAccessModel) input(ctx context.Context, token string) (client.Pro
 	}
 	slices.Sort(roles)
 	slices.Sort(users)
-	return client.ProjectAccessInput{Mode: m.Mode.ValueString(), RoleKeys: roles, UserUUIDs: users, ExpectedChangeToken: token}, nil
+	roleLevels, err := projectAccessLevelsInput(ctx, m.RoleLevels)
+	if err != nil {
+		return client.ProjectAccessInput{}, err
+	}
+	userLevels, err := projectAccessLevelsInput(ctx, m.UserLevels)
+	if err != nil {
+		return client.ProjectAccessInput{}, err
+	}
+	return client.ProjectAccessInput{Mode: m.Mode.ValueString(), RoleKeys: roles, UserUUIDs: users, ExpectedChangeToken: token, RoleLevels: roleLevels, UserLevels: userLevels}, nil
 }
 
 func projectAccessIdentity(v client.ProjectAccessPolicy, org, project string) error {
@@ -126,8 +237,10 @@ func projectAccessIdentity(v client.ProjectAccessPolicy, org, project string) er
 	return nil
 }
 
+// sameProjectAccess compares levels only where the input states them.
 func sameProjectAccess(v client.ProjectAccessPolicy, in client.ProjectAccessInput) bool {
-	return v.Mode == in.Mode && slices.Equal(v.RoleKeys, in.RoleKeys) && slices.Equal(v.UserUUIDs, in.UserUUIDs)
+	return v.Mode == in.Mode && slices.Equal(v.RoleKeys, in.RoleKeys) && slices.Equal(v.UserUUIDs, in.UserUUIDs) &&
+		(in.RoleLevels == nil || maps.Equal(v.RoleLevels, in.RoleLevels)) && (in.UserLevels == nil || maps.Equal(v.UserLevels, in.UserLevels))
 }
 
 const projectAccessPlanKey = "project_access_review_v1"
@@ -167,7 +280,9 @@ func (r *ProjectAccessResource) ModifyPlan(ctx context.Context, req resource.Mod
 		resp.Diagnostics.AddError("Known existing project identity required", "organization_uuid and project_uuid must be known during planning. Create a project separately and review a new plan; creating then restricting does not make it private from creation.")
 		return
 	}
-	if r.client == nil {
+	// Values that were unknown in the configuration may be known by now.
+	m.validateLevels(ctx, &resp.Diagnostics)
+	if r.client == nil || resp.Diagnostics.HasError() {
 		return
 	}
 	creating := req.State.Raw.IsNull()
@@ -181,7 +296,7 @@ func (r *ProjectAccessResource) ModifyPlan(ctx context.Context, req resource.Mod
 			return
 		}
 	}
-	v, err := r.client.GetProjectAccess(ctx, m.ProjectUUID.ValueString())
+	v, err := r.get(ctx, m)
 	if err == nil {
 		err = projectAccessIdentity(v, m.OrganizationUUID.ValueString(), m.ProjectUUID.ValueString())
 	}
@@ -231,7 +346,7 @@ func (r *ProjectAccessResource) apply(ctx context.Context, m projectAccessModel,
 	if err != nil {
 		return client.ProjectAccessPolicy{}, err
 	}
-	v, err := r.client.GetProjectAccess(ctx, p.Project)
+	v, err := r.get(ctx, m)
 	if err == nil {
 		err = projectAccessIdentity(v, p.Organization, p.Project)
 	}
@@ -280,7 +395,7 @@ func (r *ProjectAccessResource) Read(ctx context.Context, req resource.ReadReque
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	v, err := r.client.GetProjectAccess(ctx, m.ProjectUUID.ValueString())
+	v, err := r.get(ctx, m)
 	if err == nil {
 		err = projectAccessIdentity(v, m.OrganizationUUID.ValueString(), m.ProjectUUID.ValueString())
 	}
@@ -330,7 +445,9 @@ func (r *ProjectAccessResource) ImportState(ctx context.Context, req resource.Im
 		resp.Diagnostics.AddError("Unable to import project access", err.Error())
 		return
 	}
-	var m projectAccessModel
+	// Levels start unmanaged on import; a configuration that sets them adopts
+	// them in its first reviewed plan.
+	m := projectAccessModel{RoleLevels: types.MapNull(types.StringType), UserLevels: types.MapNull(types.StringType)}
 	m.ReviewedPolicyToken = types.StringValue(v.ChangeToken)
 	resp.Diagnostics.Append(m.observe(ctx, v)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)

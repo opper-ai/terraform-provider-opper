@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add optional `role_levels` and `user_levels` to `opper_project_access` and to `opper_project.initial_access`: the level of each role and member grant, `member` or `admin`. A project admin also manages that project's access, API keys and rules. A map that is set must name every entry of its set (`role_keys` or `user_uuids`); the provider then reads, sets and detects drift on those levels. Requires an Opper API with project access levels ([opper#6728](https://github.com/opper-ai/opper/pull/6728)); against an older API a plan that sets either fails and nothing is written.
+- Configurations that omit both are unaffected: the provider sends the same requests as before, existing state plans without changes, and a level set in the Opper dashboard is neither reported as drift nor overwritten.
+
 ## v0.3.1
 
 See the [v0.3.1 release notes](docs/releases/v0.3.1.md) for upgrade guidance.

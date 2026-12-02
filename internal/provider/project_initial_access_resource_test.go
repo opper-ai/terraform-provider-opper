@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -186,5 +187,89 @@ func TestProjectInitialAccessOrganizationRejectsRecipients(t *testing.T) {
 	defer api.mu.Unlock()
 	if api.createRequests != 0 || len(api.projects) != 0 {
 		t.Fatal("invalid Organization grant reached project creation")
+	}
+}
+
+func TestProjectInitialAccessLevels(t *testing.T) {
+	requireTerraform(t)
+	api := newProjectTestAPI(t)
+	const address = "opper_project.test"
+	access := func(levels string) string {
+		return fmt.Sprintf(`{mode = "restricted", role_keys = ["viewer", "developer"], user_uuids = [%q], %s}`, initialAccessTestUser, levels)
+	}
+	first := projectInitialAccessTestConfig(api.server.URL, "leveled", "", access(`role_levels = { viewer = "member", developer = "admin" }`))
+	changed := projectInitialAccessTestConfig(api.server.URL, "leveled", "", access(`role_levels = { viewer = "admin", developer = "admin" }`))
+	want := client.InitialProjectAccess{Mode: "restricted", RoleKeys: []string{"developer", "viewer"}, UserUUIDs: []string{initialAccessTestUser}, RoleLevels: map[string]string{"developer": "admin", "viewer": "member"}}
+	sent := func(s *terraform.State) error {
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		if got := api.initialAccess[s.RootModule().Resources[address].Primary.ID]; api.createRequests != 1 || !reflect.DeepEqual(got, want) {
+			return fmt.Errorf("creation did not send exactly the stated levels once: requests=%d policy=%+v", api.createRequests, got)
+		}
+		return nil
+	}
+	resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: projectProviderFactories(), PreventPostDestroyRefresh: true, Steps: []resource.TestStep{
+		{Config: first, Check: resource.ComposeTestCheckFunc(sent, resource.TestCheckResourceAttr(address, "initial_access.role_levels.developer", "admin"), resource.TestCheckResourceAttr(address, "initial_access.role_levels.viewer", "member"), resource.TestCheckNoResourceAttr(address, "initial_access.user_levels.%"))},
+		{Config: first, ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}, Check: sent},
+		// Levels are part of the creation history: they cannot be edited later.
+		{Config: changed, PlanOnly: true, ExpectError: regexp.MustCompile(`(?i)(initial.access|creation.only|create.time)`)},
+	}})
+}
+
+func TestProjectInitialAccessLevelsMustMatchRecipients(t *testing.T) {
+	requireTerraform(t)
+	api := newProjectTestAPI(t)
+	for name, tc := range map[string]struct{ access, want string }{
+		"missing role":       {`{mode = "restricted", role_keys = ["viewer", "developer"], role_levels = { viewer = "admin" }}`, `Role levels must match role_keys`},
+		"role without grant": {`{mode = "restricted", role_levels = { viewer = "admin" }}`, `Role levels must match role_keys`},
+		"other member":       {fmt.Sprintf(`{mode = "restricted", user_uuids = [%q], user_levels = { "33333333-3333-4333-8333-333333333334" = "admin" }}`, initialAccessTestUser), `Member levels must match user_uuids`},
+		"unknown level":      {`{mode = "restricted", role_keys = ["viewer"], role_levels = { viewer = "owner" }}`, `(?s)role_levels.*(member|admin)`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: projectProviderFactories(), Steps: []resource.TestStep{
+				{Config: projectInitialAccessTestConfig(api.server.URL, "invalid-levels", "", tc.access), PlanOnly: true, ExpectError: regexp.MustCompile(tc.want)},
+			}})
+		})
+	}
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if api.createRequests != 0 || len(api.projects) != 0 {
+		t.Fatal("invalid initial levels reached project creation")
+	}
+}
+
+// An API from before levels refuses the creation. Nothing is created and the
+// provider names the likely cause.
+func TestProjectInitialAccessLevelsNeedAnAPIThatHasThem(t *testing.T) {
+	requireTerraform(t)
+	api := newProjectTestAPI(t)
+	api.createFailure = 400
+	resource.UnitTest(t, resource.TestCase{ProtoV6ProviderFactories: projectProviderFactories(), Steps: []resource.TestStep{
+		{Config: projectInitialAccessTestConfig(api.server.URL, "must-stay-absent", "", `{mode = "restricted", role_keys = ["viewer"], role_levels = { viewer = "admin" }}`), ExpectError: regexp.MustCompile(`(?s)400.*predate`)},
+	}})
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	if api.createRequests != 1 || api.creates != 0 || len(api.projects) != 0 {
+		t.Fatalf("refused creation retried or created a project: requests=%d creates=%d", api.createRequests, api.creates)
+	}
+}
+
+// Creation history saved before the level attributes existed still plans
+// cleanly, and a configuration without levels sends none.
+func TestProjectInitialAccessStateFromBeforeLevels(t *testing.T) {
+	requireTerraform(t)
+	api := newProjectTestAPI(t)
+	h := newCustomModelCLI(t, projectInitialAccessTestConfig(api.server.URL, "before-levels", "", fmt.Sprintf(`{mode = "restricted", role_keys = ["viewer"], user_uuids = [%q]}`, initialAccessTestUser)))
+	h.run("", "", "apply", "-auto-approve", "-input=false", "-no-color")
+	api.mu.Lock()
+	for _, policy := range api.initialAccess {
+		if policy.RoleLevels != nil || policy.UserLevels != nil {
+			t.Fatalf("creation without levels sent some: %+v", policy)
+		}
+	}
+	api.mu.Unlock()
+	forgetLevelAttributes(t, h)
+	if out := h.run("", "", "plan", "-detailed-exitcode", "-input=false", "-no-color"); !strings.Contains(out, "No changes") {
+		t.Fatal("creation history from before levels produced a plan")
 	}
 }
