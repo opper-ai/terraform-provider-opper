@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -94,6 +96,7 @@ func (r *ProjectResource) Create(ctx context.Context, req resource.CreateRequest
 	}
 	var p client.Project
 	var err error
+	levels := false
 	if data.InitialAccess.IsNull() {
 		p, err = r.client.CreateProject(ctx, data.Name.ValueString(), data.Description.ValueString())
 	} else {
@@ -102,10 +105,16 @@ func (r *ProjectResource) Create(ctx context.Context, req resource.CreateRequest
 			resp.Diagnostics.AddAttributeError(path.Root("initial_access"), "Invalid initial project access", inputErr.Error())
 			return
 		}
+		levels = access.RoleLevels != nil || access.UserLevels != nil
 		p, err = r.client.CreateProjectWithAccess(ctx, data.Name.ValueString(), data.Description.ValueString(), access)
 	}
 	if err != nil {
-		resp.Diagnostics.AddError("Unable to create project", err.Error()+" If the request may have reached Opper, check for the project and import its UUID before retrying. Project creation does not support idempotency keys.")
+		hint := ""
+		var apiErr *client.APIError
+		if levels && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
+			hint = " The Opper API may predate initial_access role_levels and user_levels."
+		}
+		resp.Diagnostics.AddError("Unable to create project", err.Error()+hint+" If the request may have reached Opper, check for the project and import its UUID before retrying. Project creation does not support idempotency keys.")
 		return
 	}
 	data.setProject(p)

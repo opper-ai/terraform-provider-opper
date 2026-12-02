@@ -246,6 +246,27 @@ They use the real Terraform CLI with HTTP fixtures and do not claim production
 behavior. Production policy writes, grant/revoke acceptance and controlled
 activation remain pending in the project-permissions rollout.
 
+## Project access levels: local verification, 2026-12-02
+
+This is local integration evidence, not live acceptance. The real Terraform
+CLI and a local build of the provider called the Management API handlers of
+[Opper PR #6728](https://github.com/opper-ai/opper/pull/6728) (unmerged at the
+time) with a stored, scoped test key against disposable PostgreSQL.
+
+The run created a project with `initial_access` levels and read them back from
+the API. On an existing project it adopted a policy without levels, then set
+`role_levels`, got an empty plan, planned and restored a managed level that was
+changed directly in the database, left an unmanaged member level changed the
+same way untouched, and stopped managing levels without a write. It imported
+the first project's policy, adopted its matching levels without a write, and a
+map that did not match its set failed at plan time. The database and
+credentials were disposable and removed afterwards.
+
+Provider tests separately use HTTP fixtures for an API that predates levels,
+stale saved plans after a level change, and state written before the
+attributes existed. No request was sent to `api.opper.ai` or Evroc, and the
+attributes are unreleased.
+
 ## Project-access lifecycle: 2026-11-12
 
 Terraform 1.15.3 with a fresh local development build of merged provider

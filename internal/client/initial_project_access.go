@@ -12,6 +12,11 @@ type InitialProjectAccess struct {
 	Mode      string   `json:"mode"`
 	RoleKeys  []string `json:"role_keys"`
 	UserUUIDs []string `json:"user_uuids"`
+	// RoleLevels and UserLevels are optional, each on its own. A nil map is
+	// not sent and every recipient of its list starts as a member; a map must
+	// name every entry of its list.
+	RoleLevels map[string]string `json:"role_levels,omitzero"`
+	UserLevels map[string]string `json:"user_levels,omitzero"`
 }
 
 // CreateProjectWithAccess sends one project creation request with its initial
@@ -25,6 +30,9 @@ func (c *Client) CreateProjectWithAccess(ctx context.Context, name, description 
 	}
 	access.RoleKeys = canonicalProjectAccessRecipients(access.RoleKeys)
 	access.UserUUIDs = canonicalProjectAccessRecipients(access.UserUUIDs)
+	if !projectAccessLevelsValid(access.RoleKeys, access.RoleLevels) || !projectAccessLevelsValid(access.UserUUIDs, access.UserLevels) {
+		return Project{}, &localValidationError{message: "initial project access levels must give member or admin for every role key and member UUID, and for nothing else"}
+	}
 	body := struct {
 		Name        string               `json:"name"`
 		Description string               `json:"description"`

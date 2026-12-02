@@ -40,6 +40,24 @@ The `initial_access` object has these fields:
 | `mode` | String | Required | `organization` or `restricted`. Organization mode requires both recipient sets to be empty. |
 | `role_keys` | Set of strings | Optional | Existing role keys in the organization. Defaults to `[]`; maximum 500 entries. |
 | `user_uuids` | Set of strings | Optional | UUIDs of active organization members. Defaults to `[]`; maximum 500 entries. |
+| `role_levels` | Map of strings | Optional | Initial level of each role grant, by role key: `member` or `admin`. When set, it must have an entry for every value of `role_keys` and no other. When omitted, nothing is sent and every role grant starts as a member. |
+| `user_levels` | Map of strings | Optional | Initial level of each member grant, by member UUID: `member` or `admin`. When set, it must have an entry for every value of `user_uuids` and no other. When omitted, nothing is sent and every member grant starts as a member. |
+
+A `member` can open the project; an `admin` can also manage that project's access, API keys and rules. To create a project with its project admins in place:
+
+```hcl
+resource "opper_project" "production" {
+  name = "production"
+
+  initial_access = {
+    mode        = "restricted"
+    role_keys   = ["developer"]
+    role_levels = { developer = "admin" }
+  }
+}
+```
+
+`role_levels` and `user_levels` are unreleased and need an Opper API with project access levels ([opper#6728](https://github.com/opper-ai/opper/pull/6728)); an API that predates them refuses the creation and no project is created. Like the rest of the snapshot they are creation history: they cannot be changed afterwards, and state saved before they existed plans without changes. Manage levels afterwards with [`opper_project_access`](project_access.md#levels).
 
 An empty Restricted snapshot grants access only to built-in Owners and Admins. Role and direct user grants are alternatives and retain each member's existing action permissions. Recipient values can resolve during apply, including outputs of a custom role created in the same apply.
 
