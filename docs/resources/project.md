@@ -57,7 +57,7 @@ resource "opper_project" "production" {
 }
 ```
 
-`role_levels` and `user_levels` are unreleased and need an Opper API with project access levels ([opper#6728](https://github.com/opper-ai/opper/pull/6728)); an API that predates them refuses the creation and no project is created. Like the rest of the snapshot they are creation history: they cannot be changed afterwards, and state saved before they existed plans without changes. Manage levels afterwards with [`opper_project_access`](project_access.md#levels).
+`role_levels` and `user_levels` were added in v0.4.0 and need an Opper API with project access levels ([opper#6728](https://github.com/opper-ai/opper/pull/6728)), which the hosted Opper API has had since 2026-12-02; an API that predates them refuses the creation and no project is created. Like the rest of the snapshot they are creation history: they cannot be changed afterwards, and state saved before they existed plans without changes. Manage levels afterwards with [`opper_project_access`](project_access.md#levels).
 
 An empty Restricted snapshot grants access only to built-in Owners and Admins. Role and direct user grants are alternatives and retain each member's existing action permissions. Recipient values can resolve during apply, including outputs of a custom role created in the same apply.
 

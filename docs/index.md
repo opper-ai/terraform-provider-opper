@@ -56,7 +56,7 @@ The baseline APIs required by these resources are deployed. Introduced in v0.2.0
 
 Existing-project policy writes are generally available following [backend PR #6174](https://github.com/opper-ai/opper/pull/6174), deployed on 2026-11-13. Existing policies are not converted automatically. `opper_project_access` retains the policy on destroy. Creating a project without `initial_access` and restricting it afterward does not make it private from creation.
 
-Unreleased: optional `role_levels` and `user_levels` on `opper_project_access` and `opper_project.initial_access` set each grant's level, `member` or `admin` (a project admin also manages that project's access, API keys and rules). They need an Opper API with project access levels ([opper#6728](https://github.com/opper-ai/opper/pull/6728)). Configurations that omit them are unaffected.
+Since v0.4.0, optional `role_levels` and `user_levels` on `opper_project_access` and `opper_project.initial_access` set each grant's level, `member` or `admin` (a project admin also manages that project's access, API keys and rules). They need an Opper API with project access levels ([opper#6728](https://github.com/opper-ai/opper/pull/6728)), which the hosted Opper API has had since 2026-12-02. Configurations that omit them are unaffected.
 
 Runtime-key [`allowed_ips`](resources/api_key.md#ip-allowlist), also introduced in v0.2.0, supports in-place restriction updates. Existing-key omission preserves the observed list; restricted replacement requires an explicitly configured list. Runtime changes can take up to one minute to affect requests.
 

@@ -48,7 +48,7 @@ To manage the current policy afterward, explicitly import the project into `oppe
 
 ## Verification and remaining scope
 
-Levels (`role_levels`, `user_levels`) have local client and real-Terraform lifecycle tests against loopback API fixtures, and one [local run against the backend handlers](live-acceptance.md#project-access-levels-local-verification-2026-12-02). They have had no live acceptance run, and they need [Opper PR #6728](https://github.com/opper-ai/opper/pull/6728) deployed in both regions.
+Levels (`role_levels`, `user_levels`) have local client and real-Terraform lifecycle tests against loopback API fixtures, and one [local run against the backend handlers](live-acceptance.md#project-access-levels-local-verification-2026-12-02). [Opper PR #6728](https://github.com/opper-ai/opper/pull/6728) was deployed in both regions on 2026-12-02. They have had no live acceptance run.
 
 Local real-Terraform lifecycle tests and the actual Management API/authentication/PostgreSQL workflow passed. See the [local verification record](live-acceptance.md#project-access-local-verification-2026-11-11).
 

@@ -62,7 +62,7 @@ The complete policy request must fit the API's 32 KiB body limit, even when each
 
 Every grant has a level. A `member` can open the project. An `admin` can also manage that project's access, API keys and rules, without being an Owner or Admin of the organization. Either level gives access to the project, and neither adds action permissions outside it.
 
-`role_levels` and `user_levels` are unreleased and need an Opper API with project access levels ([opper#6728](https://github.com/opper-ai/opper/pull/6728)). Against an API that predates them, a plan that sets either fails with a message saying so, and nothing is written.
+`role_levels` and `user_levels` were added in v0.4.0 and need an Opper API with project access levels ([opper#6728](https://github.com/opper-ai/opper/pull/6728)), which the hosted Opper API has had since 2026-12-02. Against an API that predates them, a plan that sets either fails with a message saying so, and nothing is written.
 
 The two arguments are optional and independent:
 
